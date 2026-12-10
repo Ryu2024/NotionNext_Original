@@ -1,468 +1,88 @@
-const fs = require('node:fs')
-const path = require('node:path')
-const BLOG = require('./blog.config')
-const { extractLangPrefix } = require('./lib/utils/pageId')
-const { isExport } = require('./lib/utils/buildMode')
-const { getStaticPageGenerationTimeoutSec } = require('./lib/build/buildEnv')
+// 注: process.env.XX是Vercel的环境变量，配置方式见：https://docs.tangly1024.com/article/how-to-config-notion-next#c4768010ae7d44609b744e79e2f9959a
 
-// 打包时是否分析代码
-const withBundleAnalyzer = require('@next/bundle-analyzer')({
-  enabled: BLOG.BUNDLE_ANALYZER
-})
+const BLOG = {
+  API_BASE_URL: process.env.API_BASE_URL || 'https://www.notion.so/api/v3', // API默认请求地址,可以配置成自己的地址例如：https://[xxxxx].notion.site/api/v3
+  // Important page_id！！！Duplicate Template from  https://tanghh.notion.site/02ab3b8678004aa69e9e415905ef32a5
+  NOTION_PAGE_ID:
+    process.env.NOTION_PAGE_ID ||
+    '36f7a580f78080e084a1c60048132a3b',   // 单语言站点：不要加 ',en:xxx' 这类前缀，否则 next.config.js 会启用 i18n，带来 /zh-CN/ 前缀的 404
+  THEME: process.env.NEXT_PUBLIC_THEME || 'utrecht', // 当前主题，在themes文件夹下可找到所有支持的主题；主题名称就是文件夹名，例如 claude,endspace,example,fukasawa,fuwari,gitbook,heo,hexo,landing,matery,medium,next,nobelium,plog,simple
+  LANG: process.env.NEXT_PUBLIC_LANG || 'zh-CN', // e.g 'zh-CN','en-US'  see /lib/lang.js for more.
+  SINCE: process.env.NEXT_PUBLIC_SINCE || 1999, // e.g if leave this empty, current year will be used.
 
-// 扫描项目 /themes下的目录名
-const themes = scanSubdirectories(path.resolve(__dirname, 'themes'))
-// 检测用户开启的多语言
-const locales = (function () {
-  // 根据BLOG_NOTION_PAGE_ID 检查支持多少种语言数据.
-  // 支持如下格式配置多个语言的页面id xxx,zh:xxx,en:xxx
-  const langs = [BLOG.LANG]
-  if (BLOG.NOTION_PAGE_ID.indexOf(',') > 0) {
-    const siteIds = BLOG.NOTION_PAGE_ID.split(',')
-    for (const siteId of siteIds) {
-      const prefix = extractLangPrefix(siteId)
-      // 如果包含前缀 例如 zh , en 等
-      if (prefix) {
-        if (!langs.includes(prefix)) {
-          langs.push(prefix)
-        }
-      }
-    }
-  }
-  return langs
-})()
+  PSEUDO_STATIC: process.env.NEXT_PUBLIC_PSEUDO_STATIC || true, // 伪静态路径，开启后所有文章URL都以 .html 结尾。
+  NEXT_REVALIDATE_SECOND: process.env.NEXT_PUBLIC_REVALIDATE_SECOND || 60, // 更新缓存间隔 单位(秒)；即每个页面有60秒的纯静态期、此期间无论多少次访问都不会抓取notion数据；调大该值有助于节省Vercel资源、同时提升访问速率，但也会使文章更新有延迟。
+  REVALIDATION_TOKEN: process.env.REVALIDATION_TOKEN || '', // On-Demand Revalidation Token，设置后可通过 POST /api/revalidate 立即刷新页面缓存（解决 Notion 内容更新延迟问题）
+  APPEARANCE: process.env.NEXT_PUBLIC_APPEARANCE || 'light', // ['light', 'dark', 'auto'], // light 日间模式 ， dark夜间模式， auto根据时间和主题自动夜间模式
+  APPEARANCE_DARK_TIME: process.env.NEXT_PUBLIC_APPEARANCE_DARK_TIME || [18, 6], // 夜间模式起至时间，false时关闭根据时间自动切换夜间模式
 
-// next dev 时配置可能被多个 worker 各自加载一次，globalThis 无法跨进程去重；用独占文件锁只打印一行。
-;(function printDevCacheHint() {
-  if (process.env.npm_lifecycle_event !== 'dev') return
-  const lockFile = path.join(__dirname, '.next', 'dev-cache-hint.lock')
-  const siblingWindowMs = 15_000 // 同一次 dev 内多 worker；间隔超过则视为新会话，删掉旧锁再提示
-  try {
-    fs.mkdirSync(path.dirname(lockFile), { recursive: true })
-    if (fs.existsSync(lockFile)) {
-      const age = Date.now() - fs.statSync(lockFile).mtimeMs
-      if (age < siblingWindowMs) {
-        return
-      }
-      try {
-        fs.unlinkSync(lockFile)
-      } catch (err) {
-        if (err && err.code !== 'ENOENT') return
-      }
-    }
-  } catch (_) {
-    return
-  }
-  try {
-    fs.closeSync(fs.openSync(lockFile, 'wx'))
-  } catch (e) {
-    if (e && e.code === 'EEXIST') return
-    return
-  }
-  console.log(
-    '[NotionNext] Dev cache ON (ENABLE_CACHE=true); live Notion data → ENABLE_CACHE=false in .env.local'
-  )
-})()
+  AUTHOR: process.env.NEXT_PUBLIC_AUTHOR || '', // 您的昵称 例如 tangly1024
+  BIO: process.env.NEXT_PUBLIC_BIO || '', // 作者简介
+  LINK: process.env.NEXT_PUBLIC_LINK || '', // 网站地址
+  KEYWORDS: process.env.NEXT_PUBLIC_KEYWORD || '', // 网站关键词 英文逗号隔开
+  BLOG_FAVICON: process.env.NEXT_PUBLIC_FAVICON || '/favicon.ico', // blog favicon 配置, 默认使用 /public/favicon.ico，支持在线图片，如 https://img.imesong.com/favicon.png
+  BEI_AN: process.env.NEXT_PUBLIC_BEI_AN || '', // 备案号 闽ICP备XXXXXX
+  BEI_AN_LINK: process.env.NEXT_PUBLIC_BEI_AN_LINK || 'https://beian.miit.gov.cn/', // 备案查询链接，如果用了萌备等备案请在这里填写
+  BEI_AN_GONGAN: process.env.NEXT_PUBLIC_BEI_AN_GONGAN || '', // 公安备案号，例如 '浙公网安备3xxxxxxxx8号'
 
-// 编译前执行
-// eslint-disable-next-line no-unused-vars
-const preBuild = (function () {
-  if (
-    process.env.npm_lifecycle_event !== 'export' &&
-    process.env.npm_lifecycle_event !== 'build'
-  ) {
-    return
-  }
-  // 删除 public/sitemap.xml 文件 ； 否则会和/pages/sitemap.xml.js 冲突。
-  if (process.env.NEXT_PRIVATE_BUILD_WORKER) {
-    return
-  }
-  const sitemapPath = path.resolve(__dirname, 'public', 'sitemap.xml')
-  if (fs.existsSync(sitemapPath)) {
-    fs.unlinkSync(sitemapPath)
-    console.log('Deleted existing sitemap.xml from public directory')
-  }
+  // RSS订阅
+  ENABLE_RSS: process.env.NEXT_PUBLIC_ENABLE_RSS || true, // 是否开启RSS订阅功能
 
-  const sitemap2Path = path.resolve(__dirname, 'sitemap.xml')
-  if (fs.existsSync(sitemap2Path)) {
-    fs.unlinkSync(sitemap2Path)
-    console.log('Deleted existing sitemap.xml from root directory')
-  }
+  // 其它复杂配置
+  // 原配置文件过长，且并非所有人都会用到，故此将配置拆分到/conf/目录下, 按需找到对应文件并修改即可
+  ...require('./conf/comment.config'), // 评论插件
+  ...require('./conf/contact.config'), // 作者联系方式配置
+  ...require('./conf/post.config'), // 文章与列表配置
+  ...require('./conf/analytics.config'), // 站点访问统计
+  ...require('./conf/image.config'), // 网站图片相关配置
+  ...require('./conf/font.config'), // 网站字体
+  ...require('./conf/right-click-menu'), // 自定义右键菜单相关配置
+  ...require('./conf/code.config'), // 网站代码块样式
+  ...require('./conf/animation.config'), // 动效美化效果
+  ...require('./conf/widget.config'), // 悬浮在网页上的挂件，聊天客服、宠物挂件、音乐播放器等
+  ...require('./conf/ad.config'), // 广告营收插件
+  ...require('./conf/plugin.config'), // 其他第三方插件 algolia全文索引
+  ...require('./conf/ai.config'), // AI 相关配置（AI摘要、AI聊天机器人等）
+  ...require('./conf/performance.config'), // 性能优化配置
+  ...require('./conf/top-tag.config'), // 置顶文章全局配置
 
-  // 构建前删除遗留的静态 RSS 产物，避免与生成逻辑不一致时读到过时 feed（源自 PR #3123 的单一补丁）
-  const rssDir = path.resolve(__dirname, 'public', 'rss')
-  for (const name of ['feed.xml', 'atom.xml', 'feed.json']) {
-    const rssPath = path.join(rssDir, name)
-    if (fs.existsSync(rssPath)) {
-      fs.unlinkSync(rssPath)
-      console.log(`Deleted existing ${name} from public/rss`)
-    }
-  }
+  // 高级用法
+  ...require('./conf/layout-map.config'), // 路由与布局映射自定义，例如自定义特定路由的页面布局
+  ...require('./conf/notion.config'), // 读取notion数据库相关的扩展配置，例如自定义表头
+  ...require('./conf/dev.config'), // 开发、调试时需要关注的配置
 
-  const notionCacheRoot = path.resolve(__dirname, '.next', 'cache', 'notion')
-  const dataDir = path.join(notionCacheRoot, 'data')
-  const prefetchDir = path.join(notionCacheRoot, 'sessions')
-  const sessionFile = path.join(notionCacheRoot, 'build-session.json')
-  const sessionId = `${process.env.npm_lifecycle_event}-${Date.now()}-${process.pid}`
+  // 自定义外部脚本，外部样式
+  CUSTOM_EXTERNAL_JS: [''], // e.g. ['http://xx.com/script.js','http://xx.com/script.js']
+  CUSTOM_EXTERNAL_CSS: [''], // e.g. ['http://xx.com/style.css','http://xx.com/style.css']
 
-  if (process.env.NOTION_BUILD_CACHE_PURGE_DATA === 'true') {
-    fs.rmSync(dataDir, { recursive: true, force: true })
-    console.log('Purged persistent Notion data cache')
-  } else {
-    pruneTransientNotionDataCache(dataDir)
-    console.log('Preserved versioned Notion page block cache')
-  }
-  fs.rmSync(prefetchDir, { recursive: true, force: true })
-  fs.mkdirSync(notionCacheRoot, { recursive: true })
-  fs.writeFileSync(
-    sessionFile,
-    JSON.stringify(
-      {
-        sessionId,
-        createdAt: new Date().toISOString(),
-        lifecycle: process.env.npm_lifecycle_event,
-        pid: process.pid
-      },
-      null,
-      2
-    )
-  )
-  console.log('Prepared Notion build session', sessionId)
-})()
+  // 自定义菜单
+  CUSTOM_MENU: process.env.NEXT_PUBLIC_CUSTOM_MENU || false, // 支持Menu类型的菜单，替代了3.12版本前的Page类型
 
-function isVersionedPageBlockCacheKey(key) {
-  return /^page_block_.+_\d{10,}$/.test(String(key || ''))
+  // 文章列表相关设置
+
+  CAN_COPY: process.env.NEXT_PUBLIC_CAN_COPY || false, // 是否允许复制页面内容 默认允许，如果设置为false、则全栈禁止复制内容。
+
+  ...require('./conf/techgrow.config'), // 公众号导流插件（TechGrow）
+
+  // 侧栏布局 是否反转(左变右,右变左) 已支持主题: hexo next medium fukasawa example
+  LAYOUT_SIDEBAR_REVERSE:
+    process.env.NEXT_PUBLIC_LAYOUT_SIDEBAR_REVERSE || false,
+
+  // 欢迎语打字效果,Hexo,Matery主题支持, 英文逗号隔开多个欢迎语。
+  GREETING_WORDS:
+    process.env.NEXT_PUBLIC_GREETING_WORDS ||
+    '',
+
+  // 欢迎语打字效果类型速度
+  GREETING_WORDS_TYPE_SPEED:
+    process.env.NEXT_PUBLIC_GREETING_WORDS_TYPE_SPEED || 200,
+
+  // 欢迎语打字效果回退速度
+  GREETING_WORDS_BACK_SPEED:
+    process.env.NEXT_PUBLIC_GREETING_WORDS_BACK_SPEED || 100,
+
+  // uuid重定向至 slug
+  UUID_REDIRECT: process.env.UUID_REDIRECT || false
 }
 
-function pruneTransientNotionDataCache(dataDir) {
-  if (!fs.existsSync(dataDir)) {
-    return
-  }
-
-  let removed = 0
-  let kept = 0
-  for (const name of fs.readdirSync(dataDir)) {
-    if (!name.endsWith('.json')) continue
-
-    const file = path.join(dataDir, name)
-    try {
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (isVersionedPageBlockCacheKey(entry?.key)) {
-        kept++
-        continue
-      }
-    } catch {}
-
-    fs.rmSync(file, { force: true })
-    removed++
-  }
-
-  console.log(
-    `Pruned transient Notion cache entries: removed=${removed} kept=${kept}`
-  )
-}
-
-/**
- * 扫描指定目录下的文件夹名，用于获取所有主题
- * @param {*} directory
- * @returns
- */
-function scanSubdirectories(directory) {
-  const subdirectories = []
-
-  fs.readdirSync(directory).forEach(file => {
-    const fullPath = path.join(directory, file)
-    const stats = fs.statSync(fullPath)
-    if (stats.isDirectory()) {
-      subdirectories.push(file)
-    }
-
-    // subdirectories.push(file)
-  })
-
-  return subdirectories
-}
-
-/**
- * @type {import('next').NextConfig}
- */
-
-function getOutput() {
-  if (isExport()) return 'export'
-  if (process.env.NEXT_BUILD_STANDALONE === 'true') return 'standalone'
-  return undefined
-}
-
-const nextConfig = {
-  eslint: {
-    ignoreDuringBuilds: true
-  },
-  output: getOutput(),
-  staticPageGenerationTimeout: getStaticPageGenerationTimeoutSec(),
-
-  // 性能优化配置
-  compress: true,
-  poweredByHeader: false,
-  generateEtags: true,
-
-  // 构建优化
-  swcMinify: true,
-  modularizeImports: {
-    '@heroicons/react/24/outline': {
-      transform: '@heroicons/react/24/outline/{{member}}'
-    },
-    '@heroicons/react/24/solid': {
-      transform: '@heroicons/react/24/solid/{{member}}'
-    }
-  },
-  // 多语言， 在export时禁用
-  i18n: process.env.EXPORT
-    ? undefined
-    : {
-      defaultLocale: BLOG.LANG,
-      // 支持的所有多语言,按需填写即可
-      locales: locales
-    },
-  images: {
-    // 图片压缩和格式优化
-    formats: ['image/avif', 'image/webp'],
-    // 图片尺寸优化
-    deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
-    imageSizes: [16, 32, 48, 64, 96, 128, 256, 384],
-    // NotionNext 站长图源不可控（任意外链），这里放开 http/https 远程图片来源
-    // 说明：这会显著降低“域名白名单漏配导致图片不显示”的概率
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '**'
-      },
-      {
-        protocol: 'http',
-        hostname: '**'
-      }
-    ],
-    // 图片加载器优化
-    loader: 'default',
-    // 图片缓存优化
-    minimumCacheTTL: 60 * 60 * 24 * 7, // 7天
-    // 危险的允许SVG
-    dangerouslyAllowSVG: true,
-    contentSecurityPolicy: "default-src 'self'; script-src 'none'; sandbox;"
-  },
-
-  // 默认将feed重定向至 /public/rss/feed.xml
-  redirects: process.env.EXPORT
-    ? undefined
-    : () => {
-      return [
-        {
-          source: '/feed',
-          destination: '/rss/feed.xml',
-          permanent: true
-        }
-      ]
-    },
-  // 重写url
-  rewrites: process.env.EXPORT
-    ? undefined
-    : () => {
-      // 处理多语言重定向
-      const langsRewrites = []
-      if (BLOG.NOTION_PAGE_ID.indexOf(',') > 0) {
-        const siteIds = BLOG.NOTION_PAGE_ID.split(',')
-        const langs = []
-        for (const siteId of siteIds) {
-          const prefix = extractLangPrefix(siteId)
-          // 如果包含前缀 例如 zh , en 等
-          if (prefix) {
-            langs.push(prefix)
-          }
-          console.log('[Locales]', siteId)
-        }
-
-        // 映射多语言
-        // 示例： source: '/:locale(zh|en)/:path*' ; :locale() 会将语言放入重写后的 `?locale=` 中。
-        langsRewrites.push(
-          {
-            source: `/:locale(${langs.join('|')})/:path*`,
-            destination: '/:path*'
-          },
-          // 匹配没有路径的情况，例如 [domain]/zh 或 [domain]/en
-          {
-            source: `/:locale(${langs.join('|')})`,
-            destination: '/'
-          },
-          // 匹配没有路径的情况，例如 [domain]/zh/ 或 [domain]/en/
-          {
-            source: `/:locale(${langs.join('|')})/`,
-            destination: '/'
-          }
-        )
-      }
-
-      return [
-        ...langsRewrites,
-        // RSS fallback: when static file doesn't exist, route to API
-        {
-          source: '/rss/feed.xml',
-          destination: '/api/rss'
-        },
-        {
-          source: '/rss/atom.xml',
-          destination: '/api/rss?format=atom'
-        },
-        {
-          source: '/rss/feed.json',
-          destination: '/api/rss?format=json'
-        },
-        // 伪静态重写
-        {
-          source: '/:path*.html',
-          destination: '/:path*'
-        }
-      ]
-    },
-  headers: process.env.EXPORT
-    ? undefined
-    : () => {
-      return [
-        {
-          source: '/vendor/fontawesome/:path*',
-          headers: [
-            {
-              key: 'Cache-Control',
-              value: 'public, max-age=31536000, immutable'
-            }
-          ]
-        },
-        {
-          source: '/:path*{/}?',
-          headers: [
-            // 为了博客兼容性，不做过多安全限制
-            { key: 'Access-Control-Allow-Credentials', value: 'true' },
-            { key: 'Access-Control-Allow-Origin', value: '*' },
-            {
-              key: 'Access-Control-Allow-Methods',
-              value: 'GET,OPTIONS,PATCH,DELETE,POST,PUT'
-            },
-            {
-              key: 'Access-Control-Allow-Headers',
-              value:
-                'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-            }
-            // 安全头部 相关配置，谨慎开启
-            //   { key: 'X-Frame-Options', value: 'DENY' },
-            //   { key: 'X-Content-Type-Options', value: 'nosniff' },
-            //   { key: 'X-XSS-Protection', value: '1; mode=block' },
-            //   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-            //   { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-            //   {
-            //     key: 'Strict-Transport-Security',
-            //     value: 'max-age=31536000; includeSubDomains; preload'
-            //   },
-            //   {
-            //     key: 'Content-Security-Policy',
-            //     value: [
-            //       "default-src 'self'",
-            //       "script-src 'self' 'unsafe-inline' 'unsafe-eval' *.googleapis.com *.gstatic.com *.google-analytics.com *.googletagmanager.com",
-            //       "style-src 'self' 'unsafe-inline' *.googleapis.com *.gstatic.com",
-            //       "img-src 'self' data: blob: *.notion.so *.unsplash.com *.githubusercontent.com *.gravatar.com",
-            //       "font-src 'self' *.googleapis.com *.gstatic.com",
-            //       "connect-src 'self' *.google-analytics.com *.googletagmanager.com",
-            //       "frame-src 'self' *.youtube.com *.vimeo.com",
-            //       "object-src 'none'",
-            //       "base-uri 'self'",
-            //       "form-action 'self'"
-            //     ].join('; ')
-            //   },
-
-            //   // CORS 配置（更严格）
-            //   { key: 'Access-Control-Allow-Credentials', value: 'false' },
-            //   {
-            //     key: 'Access-Control-Allow-Origin',
-            //     value: process.env.NODE_ENV === 'production'
-            //       ? siteConfig('LINK') || 'https://yourdomain.com'
-            //       : '*'
-            //   },
-            //   { key: 'Access-Control-Max-Age', value: '86400' }
-          ]
-        },
-        //   {
-        //     source: '/api/:path*',
-        //     headers: [
-        //       // API 特定的安全头部
-        //       { key: 'X-Frame-Options', value: 'DENY' },
-        //       { key: 'X-Content-Type-Options', value: 'nosniff' },
-        //       { key: 'Cache-Control', value: 'no-store, max-age=0' },
-        //       {
-        //         key: 'Access-Control-Allow-Methods',
-        //         value: 'GET,POST,PUT,DELETE,OPTIONS'
-        //       }
-        //     ]
-        //   }
-      ]
-    },
-  webpack: (config, { dev, isServer }) => {
-    config.ignoreWarnings = [
-      ...(config.ignoreWarnings || []),
-      {
-        module: /[\\/]next[\\/]dist[\\/]esm[\\/]client[\\/]components[\\/]navigation\.js$/,
-        message: /useContext.*not exported from ['"]react['"]/i
-      }
-    ]
-
-    // 动态主题：添加 resolve.alias 配置，将动态路径映射到实际路径
-    config.resolve.alias['@'] = path.resolve(__dirname)
-    config.resolve.alias['lodash.throttle'] = path.resolve(
-      __dirname,
-      'lib/utils/throttle.js'
-    )
-
-    if (!isServer) {
-      console.log(
-        '[ThemeResolver][webpack]',
-        JSON.stringify({
-          note:
-            'Layouts load via dynamic import(@/themes/<name>). Theme folder follows runtime NEXT_PUBLIC_THEME / Notion; no compile-time @theme-components alias.',
-          envTheme: process.env.NEXT_PUBLIC_THEME || null,
-          configTheme: BLOG.THEME,
-          themeFolderPath: path.resolve(__dirname, 'themes', BLOG.THEME)
-        })
-      )
-      config.resolve.fallback = {
-        ...config.resolve.fallback,
-        fs: false,
-        net: false,
-        tls: false,
-        dns: false,
-        path: false
-      }
-    }
-    return config
-  }
-  ,
-  experimental: {
-    // cpus: 1,
-    scrollRestoration: true,
-    // 性能优化实验性功能
-    optimizePackageImports: ['@heroicons/react', 'lodash']
-  },
-  exportPathMap: function (
-    defaultPathMap,
-    { dev, dir, outDir, distDir, buildId }
-  ) {
-    // export 静态导出时 忽略/pages/sitemap.xml.js ， 否则和getServerSideProps这个动态文件冲突
-    const pages = { ...defaultPathMap }
-    delete pages['/sitemap.xml']
-    delete pages['/auth']
-    return pages
-  },
-  publicRuntimeConfig: {
-    // 这里的配置既可以服务端获取到，也可以在浏览器端获取到
-    THEMES: themes
-  }
-}
-
-module.exports = process.env.ANALYZE
-  ? withBundleAnalyzer(nextConfig)
-  : nextConfig
+module.exports = BLOG
